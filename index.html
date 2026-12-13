@@ -554,6 +554,8 @@ function setSyncBadge(status){
   var cls={off:'sync-off',ok:'sync-ok',pending:'sync-pending',error:'sync-err'};
   var dots={off:'var(--hint)',ok:'var(--green)',pending:'var(--amber)',error:'var(--red)'};
   el.className='sync-badge '+cls[status];
+  el.style.cursor=status==='error'?'pointer':'';
+  el.onclick=status==='error'?function(){alert(lastSyncError||'Sync failed. Open Settings → Live sync and tap Test connection.');}:null;
   el.innerHTML='<span class="sync-dot" style="background:'+dots[status]+'"></span>'+labels[status];
 }
 function schedulePush(){
@@ -562,6 +564,7 @@ function schedulePush(){
   clearTimeout(syncTimer);
   syncTimer=setTimeout(pushToCloud,1500);
 }
+var lastSyncError='';
 function pushToCloud(retries){
   if(!hasSyncConfig())return;
   retries=retries||0;
@@ -585,11 +588,15 @@ function pushToCloud(retries){
       // checking r.ok alone would show "Synced!" even though nothing saved.
       var data=null;try{data=JSON.parse(text);}catch(parseErr){}
       var ok=r.ok&&data&&!data.error;
-      if(ok)setSyncBadge('ok');
-      else if(retries<2)setTimeout(function(){pushToCloud(retries+1);},2000);
-      else setSyncBadge('error');
+      if(ok){lastSyncError='';setSyncBadge('ok');}
+      else{
+        lastSyncError='Push failed (HTTP '+r.status+'): '+(data&&data.error?data.error:(data?'unexpected response':'response was not JSON — starts with: '+text.slice(0,140).replace(/\s+/g,' ')));
+        if(retries<2)setTimeout(function(){pushToCloud(retries+1);},2000);
+        else setSyncBadge('error');
+      }
     });
-  }).catch(function(){
+  }).catch(function(err){
+    lastSyncError='Push failed — could not reach the script URL ('+((err&&err.message)||'network error')+')';
     if(retries<2)setTimeout(function(){pushToCloud(retries+1);},2000);
     else setSyncBadge('error');
   });
@@ -2574,6 +2581,9 @@ function renderSettings(){
     html+='<div class="brow"><div class="bn">Status</div><span class="badge '+(syncStatus==='ok'?'bg-g':syncStatus==='error'?'bg-r':'bg-a')+'">'+syncStatus+'</span></div>';
     html+='<div class="brow"><div class="bn">Script URL<div class="bsub" style="font-size:11px;word-break:break-all">'+escHtml(p.scriptUrl)+'</div></div><button class="btn btn-o btn-sm" onclick="pullNow()">Pull latest</button></div>';
     html+='<div class="brow"><div class="bn">Last saved on this device<div class="bsub">'+(p._updatedAt?new Date(p._updatedAt).toLocaleString():'—')+'</div></div></div>';
+    if(lastSyncError)html+='<div class="brow"><div class="bn" style="color:var(--red)">Last sync error<div class="bsub" style="word-break:break-word">'+escHtml(lastSyncError)+'</div></div></div>';
+    html+='<div class="brow"><div class="bn">Test connection<div class="bsub">Compares this device with what is saved in Google Sheets</div></div><button class="btn btn-o btn-sm" onclick="testSync()">Test</button></div>';
+    html+='<div class="brow"><div class="bn">Push now<div class="bsub">Sends this device\'s data to Google Sheets</div></div><button class="btn btn-o btn-sm" onclick="pushNow()">Push</button></div>';
     html+='<div class="brow" style="border:none"><div class="bn">Disconnect</div><button class="btn btn-danger btn-sm" onclick="disconnectSync()">Disconnect</button></div>';
   }
   html+='</div>';
@@ -2927,6 +2937,27 @@ function connectSheets(){
   if(!url||!url.startsWith('https://')){alert('Paste your Web App URL first.');return;}
   profile.scriptUrl=url;saveLocal();toast('Connecting…',2000);
   pullFromCloud(function(ok){if(ok){toast('Connected and synced!');updateHeader();renderSettings();}else{pushToCloud();toast('Connected! Pushing data to Sheets.');renderSettings();}});
+}
+function testSync(){
+  if(!hasSyncConfig())return;
+  toast('Testing…',2000);
+  fetch(profile.scriptUrl+'?action=get&_ts='+Date.now(),{cache:'no-store'}).then(function(r){
+    return r.text().then(function(t){
+      var d=null;try{d=JSON.parse(t);}catch(e){}
+      var msg='Reached the script (HTTP '+r.status+').\n\n';
+      if(d&&d.error)msg+='The script returned an error:\n'+d.error;
+      else if(d)msg+='Google Sheets copy: '+(d.txns?d.txns.length:0)+' transactions, last saved '+((d.profile&&d.profile._updatedAt)?new Date(d.profile._updatedAt).toLocaleString():'unknown')+'.\nThis device: '+txns.length+' transactions, last saved '+(profile._updatedAt?new Date(profile._updatedAt).toLocaleString():'unknown')+'.';
+      else msg+='The reply was not JSON. Check the deployment is set to Anyone.\nIt starts with: '+t.slice(0,140).replace(/\s+/g,' ');
+      alert(msg);
+    });
+  }).catch(function(e){alert('Could not reach the script URL: '+((e&&e.message)||'network error'));});
+}
+function pushNow(){
+  if(!hasSyncConfig())return;
+  toast('Pushing…',2000);
+  lastSyncError='';
+  pushToCloud(2);
+  setTimeout(function(){alert(lastSyncError||(syncStatus==='ok'?'Pushed successfully.':'Still working — check the badge in a moment.'));renderSettings();},5000);
 }
 function pullNow(){toast('Pulling…',2000);pullFromCloud(function(ok){if(ok){toast('Updated!');updateHeader();}else{toast('Pull failed.');}});}
 function disconnectSync(){if(confirm('Remove sync from this device?')){profile.scriptUrl='';saveLocal();setSyncBadge('off');renderSettings();toast('Disconnected.');}}
